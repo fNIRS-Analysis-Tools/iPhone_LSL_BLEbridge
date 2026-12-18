@@ -6,7 +6,16 @@ let maximumMarkerBytes = 2048
 enum ButtonKind: String, Codable, CaseIterable, Identifiable {
     case pushbutton = "Pushbutton"
     case toggle = "Toggle button"
+    case event = "Event button"
     var id: String { rawValue }
+    // Keep the stored values so saved profiles remain readable.
+    var title: String {
+        switch self {
+        case .pushbutton: return "Marker button"
+        case .toggle: return "Event Block Toggle"
+        case .event: return "Event Button"
+        }
+    }
 }
 
 enum ButtonColor: String, Codable, CaseIterable, Identifiable {
@@ -21,6 +30,8 @@ struct StudyButton: Codable, Identifiable, Equatable {
     var kind: ButtonKind = .pushbutton
     var dynamicMessage = false
     var message = ""
+    var taskName: String?
+    var duration: TimeInterval?
 }
 
 struct StudyProfile: Codable, Identifiable, Equatable {
@@ -40,14 +51,24 @@ struct StudyProfile: Codable, Identifiable, Equatable {
             let messages: [String]
             switch button.kind {
             case .pushbutton: messages = button.dynamicMessage ? [] : [button.message]
-            case .toggle:
+            case .toggle, .event:
+                if button.kind == .event {
+                    guard let duration = button.duration, duration.isFinite, duration > 0 else {
+                        return "Enter a positive duration in seconds for \(button.name)."
+                    }
+                    if button.taskName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                        return "Enter a task name for \(button.name)."
+                    }
+                }
                 do {
-                    let marker = try ToggleBlocks.message(name: button.name, eventID: UUID(), flag: "start")
+                    let marker = try ToggleBlocks.message(
+                        name: button.name, eventID: UUID(), flag: "start", taskName: button.taskName
+                    )
                     if marker.utf8.count > maximumMarkerBytes {
-                        return "The name of \(button.name) is too long for a toggle event."
+                        return "The name and task for \(button.name) are too long for a toggle event."
                     }
                 } catch {
-                    return "Could not encode the event name for \(button.name)."
+                    return "Could not encode the event for \(button.name)."
                 }
                 messages = []
             }

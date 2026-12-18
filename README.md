@@ -34,9 +34,15 @@ liblsl on your machine, install the official
 the library path; see the [pylsl installation guide](https://github.com/labstreaminglayer/pylsl#installation).
 
 On the welcome screen, choose **Create or edit profiles**, create a profile,
-and add pushbuttons or toggles. A pushbutton can send fixed text or show a
-field for a message entered during a run. Toggle buttons create event blocks
-using their display names. Save the profile, then choose **Run a study** and select it.
+and add buttons:
+
+- **Marker button:** sends fixed text or shows a field for a message entered during a run.
+- **Event Button:** starts a UUID-based block and automatically sends its end after
+  the configured duration (positive seconds). Enter a task name and duration.
+  The same button cannot be pressed again until its block ends; other buttons remain usable.
+- **Event Block Toggle:** manually starts and ends a UUID-based block.
+
+Event classes use the buttons' display names. Save the profile, then choose **Run a study** and select it.
 Swipe left on a profile or button to delete it; deleting a profile requires
 confirmation. Profiles are stored locally on the phone.
 
@@ -58,6 +64,42 @@ turning it off sends an `end` marker with the same class and UUID, following
 the PsychoPy `lsl-json-events` version 1 format. Each activation gets a new
 UUID, and same-named buttons maintain independent blocks. Existing profiles
 remain usable; their old toggle on/off messages are ignored.
+Optionally enter a task name when editing a toggle. Its start marker includes
+`"task":{"name":"<task name>"}`, which appears in the viewer's Task column.
+Leave it blank to omit task metadata. Existing profiles need no migration.
+
+### Run timeline and review tags
+
+Beneath the controls, the rolling timeline shows a separate lane per button using
+its selected color. Marker buttons draw vertical lines; events draw blocks, with
+dashed outlines while open. Select the last **30s, 1 min, 2 min, 5 min, or 10 min**
+below the plot. Closed events older than ten minutes are removed from the phone's
+in-memory history; this does not remove anything from LSL recordings.
+Short blocks have a minimum drawing width of 12 points (raw markers: 3 points),
+including at the plot edges, so they remain visible at every time scale.
+This minimum width does not change their actual duration.
+
+The table below the plot lists retained events newest first, independently of the
+selected plot window. It shows phone-side onset time, duration (or open status),
+task, latest review tag, notes, and UUID. Scroll sideways to see all columns.
+Raw marker rows are shown but cannot be tagged because they do not have block UUIDs.
+
+Tap an open or completed event block, or its table row, to send a review tag: **Mark block for followup**,
+**Mark as missed block**, **Mark as mistake**, or **Mark with notes** (requires text).
+These send `{"v":1,"class":"<button name>","uuid":"<original UUID>","flag":"mod",
+"resp":{"review_tag":"<selected label>","notes":"<text when using notes>"}}`.
+The viewer merges this response metadata into the original event, without changing
+its onset or offset. A later tag replaces `review_tag`; a later note replaces
+`notes`. Fixed tags do not erase an earlier note. Sending requires a connected bridge.
+
+The plot records when Bluetooth accepts each message on the phone, **not** the
+laptop's LSL timestamps or proof of receipt. Timed ends are checked about every
+100 ms while the run is visible; this is not a real-time timing guarantee.
+If disconnected or busy at the deadline, the end remains pending and is retried
+when the bridge is ready. The plot warns while an end is overdue, and the block
+stays open until its end is sent, so the recorded duration will be longer.
+Keep the app foregrounded and the phone unlocked. Background suspension delays
+automatic ends; force quitting loses pending ends and the local history.
 
 Toggle state changes only after all frames are accepted by Bluetooth and remains
 visible during a disconnect. If you leave a run with open blocks, the app asks
@@ -69,7 +111,7 @@ The BLE notification and LSL streams are not authenticated or encrypted by
 this prototype. Use only in a trusted environment; do not send sensitive data.
 The phone cannot confirm that a marker was received or recorded. End-of-run
 closure only confirms Bluetooth accepted the messages, not that the laptop or
-recorder received them. There is no
+recorder received them. Apart from pending timed end markers, there is no
 offline queue, and markers can be lost on disconnect. The phone reports that
 Bluetooth accepted the marker, not that the bridge received it or an LSL
 recorder saved it. Partial messages are discarded by the bridge.
@@ -98,6 +140,6 @@ outlet/inlet. They do not replace a physical-device test.
 Profile persistence and BLE framing can also be checked on macOS:
 
 ```sh
-xcrun swiftc iPhone_LSL_Emulator/StudyProfile.swift iPhone_LSL_Emulator/ToggleBlocks.swift iPhone_LSL_Emulator/MarkerFrames.swift tests/ProfileTests.swift -o .venv/lsl-profile-tests
+xcrun swiftc iPhone_LSL_Emulator/StudyProfile.swift iPhone_LSL_Emulator/ToggleBlocks.swift iPhone_LSL_Emulator/MarkerFrames.swift iPhone_LSL_Emulator/RunHistory.swift tests/ProfileTests.swift -o .venv/lsl-profile-tests
 .venv/lsl-profile-tests
 ```

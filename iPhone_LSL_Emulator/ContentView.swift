@@ -152,7 +152,7 @@ private struct ButtonEditorView: View {
         Form {
             TextField("Display name", text: $button.name)
             Picker("Type", selection: $button.kind) {
-                ForEach(ButtonKind.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(ButtonKind.allCases) { Text($0.title).tag($0) }
             }
             NavigationLink {
                 ButtonColorPicker(selection: $button.color)
@@ -170,6 +170,16 @@ private struct ButtonEditorView: View {
                     TextField("Message to send", text: $button.message)
                 }
             } else {
+                TextField(button.kind == .event ? "Task name" : "Task name (optional)", text: Binding(
+                    get: { button.taskName ?? "" },
+                    set: { button.taskName = $0.isEmpty ? nil : $0 }
+                ))
+                if button.kind == .event {
+                    TextField("Duration (seconds)", value: $button.duration, format: .number)
+                        .keyboardType(.decimalPad)
+                    Text("Task name and a positive duration are required. The block ends automatically.")
+                        .foregroundStyle(.secondary)
+                }
                 Text("Sends start and end event markers using the button name.")
                     .foregroundStyle(.secondary)
             }
@@ -204,7 +214,7 @@ private struct ButtonColorPicker: View {
     }
 }
 
-private extension ButtonColor {
+extension ButtonColor {
     var color: Color {
         switch self {
         case .blue: return .blue
@@ -223,6 +233,8 @@ private struct RunProfileView: View {
     @StateObject private var peripheral = MarkerPeripheral()
     @State private var messages: [UUID: String] = [:]
     @State private var blocks = ToggleBlocks()
+    @State private var history = RunHistory()
+    @State private var selectedEvent: RunEvent?
     @State private var confirmEnd = false
     @State private var endingRun = false
     @State private var error: String?
@@ -241,25 +253,22 @@ private struct RunProfileView: View {
                             ))
                             .textFieldStyle(.roundedBorder)
                         }
-                        if button.kind == .toggle {
+                        if button.kind != .pushbutton {
                             let isOn = blocks.active[button.id] != nil
-                            Button("\(button.name): \(isOn ? "On" : "Off")") {
-                                do {
-                                    let transition = try blocks.prepare(button: button)
-                                    peripheral.sendMarker(transition.message) { success in
-                                        if success { blocks.commit(transition) }
-                                    }
-                                } catch {
-                                    self.error = "Could not encode the event: \(error.localizedDescription)"
-                                }
+                            Button(button.kind == .toggle ? "\(button.name): \(isOn ? "On" : "Off")"
+                                   : "\(button.name)\(isOn ? " (running)" : "")") {
+                                sendBlock(button)
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(button.color.color)
-                            .disabled(!peripheral.hasSubscriber || peripheral.isSending || endingRun)
+                            .disabled(!peripheral.hasSubscriber || peripheral.isSending || endingRun
+                                      || (button.kind == .event && isOn))
                             .accessibilityValue(isOn ? "On" : "Off")
                         } else {
                             Button(button.name) {
-                                peripheral.sendMarker(button.dynamicMessage ? messages[button.id, default: ""] : button.message)
+                                peripheral.sendMarker(button.dynamicMessage ? messages[button.id, default: ""] : button.message) { success in
+                                    if success { history.recordMarker(button: button, at: Date()) }
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(button.color.color)
@@ -267,6 +276,11 @@ private struct RunProfileView: View {
                         }
                     }
                 }
+                if history.overdue(at: Date()) != nil {
+                    Text("A timed event is overdue. Its end marker will be retried when the bridge is ready; the recorded duration will be longer.")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+                RunTimeline(buttons: profile.buttons, events: history.events) { selectedEvent = $0 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -289,9 +303,9 @@ private struct RunProfileView: View {
             Button("End run") { endRun() }
             Button("Stay", role: .cancel) {}
         } message: {
-            Text("The app will send end markers for all open toggle blocks before leaving. Markers in progress must finish first.")
+            Text("The app will send end markers for all open events before leaving, including timed events still running. Markers in progress must finish first.")
         }
-        .alert("Could not end run", isPresented: Binding(
+        .alert("Could not send event", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) {
             Button("OK", role: .cancel) { error = nil }
@@ -303,7 +317,51 @@ private struct RunProfileView: View {
                 .padding()
                 .background(.regularMaterial)
         }
+        .sheet(item: $selectedEvent) { event in
+            EventReviewView(
+                event: event, canSend: peripheral.hasSubscriber && !peripheral.isSending && !endingRun
+            ) { tag, notes, completed in
+                do {
+                    let message = try event.modification(tag: tag, notes: notes)
+                    peripheral.sendMarker(message) { success in
+                        if success { history.tag(event.id, with: tag, notes: notes) }
+                        completed(success ? nil : "The tag was not sent. Check the bridge connection and try again.")
+                    }
+                } catch {
+                    completed(error.localizedDescription)
+                }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                history.prune(at: Date())
+                sendOverdueEnd()
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+            }
+        }
         .onDisappear { peripheral.stop() }
+    }
+
+    private func sendBlock(_ button: StudyButton) {
+        do {
+            let transition = try blocks.prepare(button: button)
+            peripheral.sendMarker(transition.message) { success in
+                if success {
+                    blocks.commit(transition)
+                    history.record(button: button, transition: transition, at: Date())
+                }
+            }
+        } catch {
+            self.error = "Could not encode the event: \(error.localizedDescription)"
+        }
+    }
+
+    private func sendOverdueEnd() {
+        guard !endingRun, peripheral.hasSubscriber, !peripheral.isSending,
+              let event = history.overdue(at: Date()),
+              let button = profile.buttons.first(where: { $0.id == event.buttonID }),
+              blocks.active[button.id] == event.id else { return }
+        sendBlock(button)
     }
 
     private func endRun() {
@@ -330,6 +388,7 @@ private struct RunProfileView: View {
             peripheral.sendMarker(transition.message) { success in
                 if success {
                     blocks.commit(transition)
+                    history.record(button: button, transition: transition, at: Date())
                     closeNextBlock()
                 } else {
                     endingRun = false

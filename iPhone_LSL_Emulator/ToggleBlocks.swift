@@ -18,7 +18,9 @@ struct ToggleBlocks {
             buttonID: button.id,
             eventID: eventID,
             isStarting: starting,
-            message: try Self.message(name: button.name, eventID: eventID, flag: starting ? "start" : "end")
+            message: try Self.message(
+                name: button.name, eventID: eventID, flag: starting ? "start" : "end", taskName: button.taskName
+            )
         )
     }
 
@@ -30,22 +32,32 @@ struct ToggleBlocks {
         }
     }
 
-    static func message(name: String, eventID: UUID, flag: String) throws -> String {
+    static func message(
+        name: String, eventID: UUID, flag: String, taskName: String? = nil, response: [String: String]? = nil
+    ) throws -> String {
         struct Marker: Encodable {
             let v = 1
             let eventClass: String
             let uuid: String
             let flag: String
+            let task: [String: String]?
+            let resp: [String: String]?
 
             enum CodingKeys: String, CodingKey {
-                case v, uuid, flag
+                case v, uuid, flag, task, resp
                 case eventClass = "class"
             }
+        }
+        let task = taskName.flatMap { value in
+            flag == "start" && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? ["name": value] : nil
         }
         let marker = Marker(
             eventClass: name,
             uuid: eventID.uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
-            flag: flag
+            flag: flag,
+            task: task,
+            resp: response
         )
         let data = try JSONEncoder().encode(marker)
         return String(decoding: data, as: UTF8.self)
